@@ -324,3 +324,15 @@ function route(){
 $('#mobile').onclick=()=>{const open=$('#nav').classList.toggle('open');$('#mobile').setAttribute('aria-expanded',String(open));};
 window.addEventListener('hashchange',route);
 route();
+
+// Permite saltar directamente al contenido principal
+const skipLink = document.querySelector('.skip-link');
+
+skipLink.addEventListener('click', function (event) {
+    event.preventDefault();
+
+    const contenido = document.getElementById('app');
+
+    contenido.focus();
+    contenido.scrollIntoView();
+});

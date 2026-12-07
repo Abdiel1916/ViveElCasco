@@ -7,6 +7,9 @@
     <link rel="stylesheet" href="css/estilos.css">
 </head>
 <body>
+    <a class="skip-link" href="#app">
+    Saltar al contenido principal
+    </a>
     <div class="shell">
         <header>
             <a href="#inicio"><strong>VIVE EL CASCO</strong></a>
@@ -21,7 +24,11 @@
             </nav>
             <div class="right"><a id="account" href="#login">Entrar</a></div>
         </header>
-        <main id="app" class="content"></main>
+        <main id="app"
+      class="content"
+      tabindex="-1"
+      aria-label="Contenido principal">
+        </main>
         <footer class="footer">Vive el Casco · Ingeniería Web · Proyecto semestral</footer>
         <p class="demo">Prototipo académico. Eventos, cuentas y operaciones ficticios; sin servidor ni datos reales.</p>
     </div>
