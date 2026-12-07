@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vive el Casco | Eventos y actividades</title>
+    <link rel="stylesheet" href="css/estilos.css">
+</head>
+<body>
+    <div class="shell">
+        <header>
+            <a href="#inicio"><strong>VIVE EL CASCO</strong></a>
+            <button id="mobile" aria-controls="nav" aria-expanded="false">☰ Menú</button>
+            <nav id="nav" aria-label="Navegación principal">
+                <a href="#inicio">Inicio</a>
+                <a href="#eventos">Eventos</a>
+                <a href="#categorias">Categorías</a>
+                <a href="#calendario">Calendario</a>
+                <a href="#mapa">Mapa</a>
+                <a href="#noticias">Noticias</a>
+            </nav>
+            <div class="right"><a id="account" href="#login">Entrar</a></div>
+        </header>
+        <main id="app" class="content"></main>
+        <footer class="footer">Vive el Casco · Ingeniería Web · Proyecto semestral</footer>
+        <p class="demo">Prototipo académico. Eventos, cuentas y operaciones ficticios; sin servidor ni datos reales.</p>
+    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="js/datos.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>
