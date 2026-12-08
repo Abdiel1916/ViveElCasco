@@ -1,6 +1,125 @@
 // Estado de demostración: no almacenar contraseñas ni información real.
 const $ = (selector) => document.querySelector(selector);
 const app = $("#app");
+let eventosAPI = [];
+
+async function cargarEventos() {
+  try {
+    const respuesta = await fetch("api/eventos.php", { cache: "no-store" });
+
+    if (!respuesta.ok) {
+      throw new Error("No se pudieron cargar los eventos");
+    }
+
+    const datos = await respuesta.json();
+
+    eventosAPI = datos.map((evento) => ({
+      ...evento,
+      id: Number(evento.id),
+      price: Number(evento.price),
+      views: Number(evento.views),
+    }));
+
+    console.log("Eventos cargados desde MariaDB:", eventosAPI);
+  } catch (error) {
+    console.error("Error al cargar los eventos:", error);
+    notify("No se pudo conectar con el servidor");
+  }
+}
+let eventosGestion = [];
+
+async function cargarEventosGestion() {
+  eventosGestion = [];
+
+  if (!session || !["admin", "organizador"].includes(session.role)) {
+    return;
+  }
+
+  try {
+    const respuesta = await fetch("api/gestion_eventos.php", {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+
+    const datos = await respuesta.json();
+
+    if (!respuesta.ok) {
+      throw new Error(datos.error);
+    }
+
+    eventosGestion = datos.map((evento) => ({
+      ...evento,
+      id: Number(evento.id),
+      price: Number(evento.price),
+      views: Number(evento.views),
+    }));
+  } catch (error) {
+    console.error(error);
+    notify("No se pudieron cargar los eventos de gestión.");
+  }
+}
+async function gestionarEvento(datos) {
+  const respuesta = await fetch("api/gestion_eventos.php", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(datos),
+  });
+
+  const resultado = await respuesta.json();
+
+  if (!respuesta.ok) {
+    throw new Error(resultado.error || "Error al gestionar el evento.");
+  }
+
+  return resultado;
+}
+let cuenta = { favorites: [], notifications: [], stats: [] };
+
+async function cuentaAPI(datos) {
+  const respuesta = await fetch("api/cuenta.php", {
+    credentials: "same-origin", cache: "no-store",
+    ...(datos ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) } : {})
+  });
+  const resultado = await respuesta.json();
+  if (!respuesta.ok) throw new Error(resultado.error || "Error al consultar la cuenta.");
+  return resultado;
+}
+async function cargarCuenta() {
+  cuenta = { favorites: [], notifications: [], stats: [] };
+  if (!session) return;
+  try {
+    cuenta = await cuentaAPI();
+    session = { ...session, ...cuenta.user, id: Number(cuenta.user.id) };
+  } catch (error) { notify(error.message, "error"); }
+}
+
+let catalogos = { categories: [], places: [], news: [] };
+let administracion = { users: [], requests: [], reports: {} };
+async function adminAPI(datos, publico = false) {
+  const r = await fetch("api/administracion.php" + (publico ? "?publico=1" : ""), {
+    credentials: "same-origin", cache: "no-store",
+    ...(datos ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) } : {})
+  });
+  const resultado = await r.json();
+  if (!r.ok) throw new Error(resultado.error || "Error administrativo.");
+  return resultado;
+}
+async function cargarCatalogos() {
+  try {
+    catalogos = await adminAPI(null, true);
+    state.categories = catalogos.categories.map(x => x.name);
+    state.places = catalogos.places.map(x => x.name);
+    state.news = catalogos.news;
+  } catch (error) { notify(error.message, "error"); }
+}
+async function cargarAdministracion() {
+  if (session?.role !== "admin") return;
+  try { administracion = await adminAPI(); }
+  catch (error) { notify(error.message, "error"); }
+}
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -75,19 +194,33 @@ function save() {
     localStorage.setItem("vive_casco_prototipo_v1", JSON.stringify(state));
   } catch {}
 }
-function notify(message) {
-  $("#toast").textContent = message;
-  $("#toast").style.display = "block";
+function notify(message, type = "info") {
+  const toast = $("#toast");
+  toast.dataset.type = type;
+  toast.textContent = (type === "error" ? "⚠ " : type === "success" ? "✓ " : "ℹ ") + message;
+  toast.style.display = "block";
+  toast.classList.remove("toast-show");
+  void toast.offsetWidth;
+  toast.classList.add("toast-show");
   clearTimeout(notify.timer);
-  notify.timer = setTimeout(() => ($("#toast").style.display = "none"), 3000);
+  notify.timer = setTimeout(() => (toast.style.display = "none"), 4500);
+}
+function statusBadge(status) {
+  return `<span class="status-badge" data-status="${esc(status)}">${esc(status)}</span>`;
+}
+function updateFavoriteButton(button, id, animate = false) {
+  const saved = Boolean(session && cuenta.favorites.includes(id));
+  button.setAttribute("aria-pressed", String(saved));
+  button.classList.toggle("is-favorite", saved);
+  button.innerHTML = `<span class="favorite-heart" aria-hidden="true">${saved ? "♥" : "♡"}</span> ${saved ? "Guardado · Quitar" : "Guardar evento"}`;
+  if (animate) {
+    button.classList.remove("favorite-pop");
+    void button.offsetWidth;
+    button.classList.add("favorite-pop");
+  }
 }
 function active() {
-  for (const e of state.events) {
-    if (e.status === "activo" && (e.endDate || e.date) < today())
-      e.status = "finalizado";
-  }
-  save();
-  return state.events.filter((e) => e.status === "activo");
+  return eventosAPI.filter((evento) => evento.status === "activo");
 }
 const options = (values, selected = "") =>
   values
@@ -190,8 +323,7 @@ function detail(id) {
     app.innerHTML = "<h1>Evento no disponible</h1>" + link("eventos", "Volver");
     return;
   }
-  e.views = (e.views || 0) + 1;
-  save();
+  cuentaAPI({ action: "view", id: e.id }).catch(console.error);
   app.innerHTML = `${link("eventos", "← Volver a eventos", "secondary")}
         <img class="detail-cover" src="${esc(e.image)}" alt="Ilustración de ${esc(e.title)}">
         <h1>${esc(e.title)}</h1><p>${esc(e.category)} · Organiza: <a href="#publico/${e.id}"><u>${esc(e.organizer)}</u></a></p>
@@ -200,27 +332,42 @@ function detail(id) {
         <section class="panel"><h2>Fecha y horario</h2><p>${dateRange(e)} · ${esc(e.time || "Todo el día")}${e.time && e.endTime ? " – " + esc(e.endTime) : ""}</p><h2>Ubicación</h2><p>${esc(e.place)}, Casco Antiguo</p>
         <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.place + ", Casco Antiguo Panamá")}" target="_blank" rel="noopener">Cómo llegar ↗</a></section></div>
         <h2>Galería</h2><div class="gallery">${[e.image, ...(e.gallery || [])].map((src) => `<img src="${esc(src)}" alt="Ilustración del evento">`).join("")}</div>
-        <div class="actions"><button class="btn" id="share">Compartir</button><button class="btn secondary" id="favorite">♡ Guardar evento</button></div>`;
+        <div class="actions"><button class="btn" id="share">Compartir</button><button class="btn secondary" id="favorite" aria-pressed="false">♡ Guardar evento</button></div>`;
   $("#share").onclick = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      notify("Enlace copiado");
+      notify("Enlace copiado", "success");
     } catch {
       prompt("Copia el enlace", location.href);
     }
   };
-  $("#favorite").onclick = () => addFavorite(e.id);
+  const favoriteButton = $("#favorite");
+  updateFavoriteButton(favoriteButton, e.id);
+  favoriteButton.onclick = async () => {
+    if (!session) { await addFavorite(e.id); return; }
+    favoriteButton.disabled = true;
+    favoriteButton.setAttribute("aria-busy", "true");
+    try {
+      const saved = cuenta.favorites.includes(e.id);
+      await cuentaAPI({ action: saved ? "favorite_remove" : "favorite_add", id: e.id });
+      cuenta.favorites = saved ? cuenta.favorites.filter(id => id !== e.id) : [...cuenta.favorites, e.id];
+      updateFavoriteButton(favoriteButton, e.id, true);
+      notify(saved ? "Evento eliminado de favoritos." : "Evento agregado a favoritos.", "success");
+    } catch (error) { notify(error.message, "error"); }
+    finally { favoriteButton.disabled = false; favoriteButton.removeAttribute("aria-busy"); }
+  };
 }
-function addFavorite(id) {
+async function addFavorite(id) {
   if (!session) {
     pendingFavorite = id;
     go("login");
     return;
   }
-  const f = (state.favorites[session.id] ||= []);
-  if (!f.includes(id)) f.push(id);
-  save();
-  notify("Evento guardado");
+  try {
+    await cuentaAPI({ action: "favorite_add", id });
+    await cargarCuenta();
+    notify("Evento guardado", "success");
+  } catch (error) { notify(error.message, "error"); }
 }
 function profilePublic(id) {
   const e = active().find((e) => e.id === Number(id));
@@ -333,18 +480,33 @@ function news() {
 function auth(mode) {
   const register = mode === "registro",
     recover = mode === "recuperar";
-  app.innerHTML = `<section class="auth panel"><h1>${register ? "Crear cuenta" : recover ? "Recuperar contraseña" : "Iniciar sesión"}</h1>
-        <p class="notice">Usa únicamente datos ficticios. Esta pantalla simula la autenticación.</p>
-        <form id="auth-form" novalidate>
-        <p id="auth-error" class="form-error" role="alert"></p>
-        ${register ? '<label class="field">Nombre<input name="name" required></label>' : ""}
-        <label class="field">Correo electrónico<input name="email" type="email" required></label>
-        ${recover ? "" : '<label class="field">Contraseña de demostración<input name="password" required type="password" minlength="6"></label>'}
-        ${register ? '<label class="field">Tipo de cuenta<select name="role"><option value="usuario">Usuario</option><option value="organizador">Solicitar rol organizador</option></select></label>' : ""}
-        <button class="btn">${recover ? "Simular recuperación" : register ? "Registrarme" : "Entrar"}</button></form>
-        <div class="actions"><a href="#registro">Crear cuenta</a><a href="#recuperar">Recuperar contraseña</a><a href="#login">Iniciar sesión</a></div>
-        ${mode === "login" ? '<div class="notice"><strong>Accesos de demostración</strong><p>usuario@demo.test<br>organizador@demo.test<br>admin@demo.test</p><p>Contraseña para todos: Demo123!</p></div>' : ""}</section>`;
-  $("#auth-form").onsubmit = (e) => {
+  app.innerHTML = `<section class="auth panel auth-card">
+    <div class="auth-emblem" aria-hidden="true">VC</div>
+    <header class="auth-header">
+      <p class="auth-eyebrow">VIVE EL CASCO</p>
+      <h1>${register ? "Crear cuenta" : recover ? "Recuperar contraseña" : "Bienvenido de nuevo"}</h1>
+      <p>${register ? "Únete y descubre lo que sucede en el Casco Antiguo." : recover ? "Introduce tu correo para simular la recuperación." : "Inicia sesión para explorar, guardar y disfrutar tus eventos favoritos."}</p>
+    </header>
+    <form id="auth-form" novalidate>
+      <p id="auth-error" class="form-error" role="alert"></p>
+      ${register ? '<label class="field">Nombre<input name="name" autocomplete="name" placeholder="Tu nombre" required></label>' : ""}
+      <label class="field">Correo electrónico<input name="email" type="email" autocomplete="email" placeholder="nombre@correo.com" required></label>
+      ${recover ? "" : `<div class="field"><label for="auth-password">Contraseña</label><div class="auth-password"><input id="auth-password" name="password" required type="password" minlength="8" autocomplete="${register ? "new-password" : "current-password"}" placeholder="Introduce tu contraseña"><button type="button" id="toggle-password" aria-pressed="false" class="auth-toggle">Mostrar</button></div></div>`}
+      ${register ? '<label class="field">Tipo de cuenta<select name="role"><option value="usuario">Usuario</option><option value="organizador">Solicitar rol organizador</option></select></label>' : ""}
+      ${!register && !recover ? '<a class="auth-recover" href="#recuperar">¿Olvidaste tu contraseña?</a>' : ""}
+      <button class="btn auth-submit" type="submit">${recover ? "Simular recuperación" : register ? "Crear mi cuenta" : "Iniciar sesión"}</button>
+    </form>
+    <div class="auth-bottom">${register || recover ? '¿Ya tienes cuenta? <a href="#login">Iniciar sesión</a>' : '¿Todavía no tienes cuenta? <a href="#registro">Crear cuenta</a>'}</div>
+  </section>`;
+  const toggle = $("#toggle-password");
+  if (toggle) toggle.onclick = () => {
+    const input = $("#auth-password");
+    const visible = input.type === "password";
+    input.type = visible ? "text" : "password";
+    toggle.textContent = visible ? "Ocultar" : "Mostrar";
+    toggle.setAttribute("aria-pressed", String(visible));
+  };
+  $("#auth-form").onsubmit = async (e) => {
     e.preventDefault();
 
     const data = Object.fromEntries(new FormData(e.target));
@@ -372,8 +534,8 @@ function auth(mode) {
       return;
     }
 
-    if (!recover && data.password.length < 6) {
-      error.textContent = "La contraseña debe tener al menos 6 caracteres.";
+    if (!recover && data.password.length < 8) {
+      error.textContent = "La contraseña debe tener al menos 8 caracteres.";
       return;
     }
     if (recover) {
@@ -381,44 +543,40 @@ function auth(mode) {
       go("login");
       return;
     }
-    if (register) {
-      if (data.password !== "Demo123!") {
-        error.textContent = "Utiliza Demo123! como contraseña de demostración.";
+    try {
+      const respuesta = await fetch("api/auth.php", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: register ? "register" : "login",
+          name: data.name,
+          email: data.email,
+          password: data.password,
+          role: data.role,
+        }),
+      });
+
+      const resultado = await respuesta.json();
+
+      if (!respuesta.ok) {
+        error.textContent = resultado.error;
         return;
       }
-      if (
-        state.users.some(
-          (u) => u.email.toLowerCase() === data.email.trim().toLowerCase(),
-        )
-      ) {
-        error.textContent = "Este correo electrónico ya está registrado.";
-        return;
-      }
-      const u = {
-        id: Date.now(),
-        name: data.name,
-        email: data.email,
-        role: "usuario",
-      };
-      state.users.push(u);
-      if (data.role === "organizador")
-        state.requests.push({ ...u, status: "pendiente" });
-      session = u;
-      save();
-    } else {
-      session = state.users.find(
-        (u) =>
-          u.email === data.email &&
-          data.password === "Demo123!" &&
-          !u.suspended,
-      );
-      if (!session) {
-        error.textContent = "Correo electrónico o contraseña incorrectos.";
-        return;
-      }
+      session = resultado.user;
+      session.id = Number(session.id);
+      await cargarEventosGestion();
+      await cargarCuenta();
+      await cargarAdministracion();
+    } catch (err) {
+      console.error(err);
+      error.textContent = "No se pudo conectar con el servidor.";
+      return;
     }
     if (pendingFavorite) {
-      addFavorite(pendingFavorite);
+      await addFavorite(pendingFavorite);
       pendingFavorite = null;
     }
     go(
@@ -441,14 +599,37 @@ function guard(role) {
   }
   return true;
 }
-function logout() {
-  session = null;
-  go("inicio");
-  notify("Sesión cerrada");
+async function logout() {
+  try {
+    const respuesta = await fetch("api/auth.php", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "logout",
+      }),
+    });
+
+    if (!respuesta.ok) {
+      throw new Error("No se pudo cerrar la sesión.");
+    }
+
+    session = null;
+    eventosGestion = [];
+    cuenta = { favorites: [], notifications: [], stats: [] };
+
+    go("inicio");
+    notify("Sesión cerrada correctamente", "success");
+  } catch (error) {
+    console.error(error);
+    notify("No se pudo cerrar la sesión");
+  }
 }
 function profile() {
   if (!guard()) return;
-  const saved = state.favorites[session.id] || [];
+  const saved = cuenta.favorites;
   app.innerHTML = `<h1>Mi perfil</h1><form class="panel formgrid" id="profile-form"><label class="field">Nombre<input name="name" value="${esc(session.name)}" required></label><label class="field">Correo<input name="email" type="email" value="${esc(session.email)}" readonly></label><button class="btn">Guardar perfil</button></form>
         <p>Rol: ${esc(session.role)}</p><div class="actions">${session.role === "admin" ? link("admin", "Panel administrativo") : session.role === "organizador" ? link("organizador", "Panel organizador") : ""}<button class="btn secondary" id="logout">Cerrar sesión</button></div>
         <h2>Favoritos</h2>${
@@ -461,22 +642,25 @@ function profile() {
             .join("") || "<p>No has guardado eventos.</p>"
         }`;
   $("#logout").onclick = logout;
-  $("#profile-form").onsubmit = (e) => {
+  $("#profile-form").onsubmit = async (e) => {
     e.preventDefault();
-    session.name = new FormData(e.target).get("name");
-    save();
-    notify("Perfil actualizado");
+    try {
+      await cuentaAPI({ action: "profile", name: new FormData(e.target).get("name") });
+      await cargarCuenta();
+      profile();
+      notify("Perfil actualizado", "success");
+    } catch (error) { notify(error.message, "error"); }
   };
-  app.querySelectorAll("[data-remove]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.favorites[session.id] = saved.filter(
-          (id) => id !== +b.dataset.remove,
-        );
-        save();
+  app.querySelectorAll("[data-remove]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await cuentaAPI({ action: "favorite_remove", id: Number(b.dataset.remove) });
+        await cargarCuenta();
         profile();
-      }),
-  );
+        notify("Favorito eliminado", "success");
+      } catch (error) { notify(error.message, "error"); }
+    };
+  });
 }
 function sidebar(items) {
   return (
@@ -495,7 +679,7 @@ const orgNav = [
 ];
 function organizer(view = "organizador") {
   if (!guard("organizador")) return;
-  const mine = state.events.filter((e) => e.owner === session.email);
+  const mine = eventosGestion.filter((e) => e.owner === session.email);
   let content = "";
   if (view === "estadisticas")
     content =
@@ -503,20 +687,17 @@ function organizer(view = "organizador") {
       mine
         .map(
           (e) =>
-            `<div class="panel">${esc(e.title)} · Visitas: ${e.views || 0} · Favoritos: ${Object.values(state.favorites).filter((f) => f.includes(e.id)).length}</div>`,
+            `<div class="panel">${esc(e.title)} · Visitas: ${Number(cuenta.stats.find((x) => Number(x.id) === e.id)?.visitas || 0)} · Favoritos: ${Number(cuenta.stats.find((x) => Number(x.id) === e.id)?.favoritos || 0)}</div>`,
         )
         .join("");
   else if (view === "avisos")
     content =
       "<h1>Notificaciones</h1>" +
-      state.notices
-        .filter((n) => n.owner === session.email)
-        .map((n) => `<p class="panel">${esc(n.text)}</p>`)
-        .join("");
+      (cuenta.notifications.map((n) => `<div class="panel"><h2>${esc(n.titulo)}</h2><p>${esc(n.mensaje)}</p><p>Estado: ${esc(n.estado)} · ${esc(n.creado_en)}</p></div>`).join("") || "<p>No hay notificaciones.</p>");
   else if (view === "orgperfil")
     content = `<h1>Perfil público</h1><form id="org-profile" class="panel"><label class="field">Nombre comercial<input name="name" required value="${esc(session.name)}"></label><label class="field">Descripción<textarea name="bio">${esc(session.bio)}</textarea></label><button class="btn">Guardar</button></form>`;
   else
-    content = `<h1>Panel del organizador</h1><div class="stats">${["activo", "pendiente", "finalizado"].map((s) => `<div class="stat">${s}<strong>${mine.filter((e) => e.status === s).length}</strong></div>`).join("")}</div><div class="actions">${link("crear", "+ Crear evento")}</div><section class="panel scroll"><h2>Mis eventos</h2><table><thead><tr><th>Evento</th><th>Fecha</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${mine.map((e) => `<tr><td>${esc(e.title)}</td><td>${fmt(e.date)}</td><td>${esc(e.status)}</td><td>${link("crear/" + e.id, "Editar", "secondary")} <button class="btn danger" data-cancel="${e.id}">Cancelar</button></td></tr>`).join("")}</tbody></table></section>`;
+    content = `<h1>Panel del organizador</h1><div class="stats">${["activo", "pendiente", "finalizado"].map((s) => `<div class="stat">${s}<strong>${mine.filter((e) => e.status === s).length}</strong></div>`).join("")}</div><div class="actions">${link("crear", "+ Crear evento")}</div><section class="panel scroll"><h2>Mis eventos</h2><table><thead><tr><th>Evento</th><th>Fecha</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${mine.map((e) => `<tr><td>${esc(e.title)}</td><td>${fmt(e.date)}</td><td>${statusBadge(e.status)}</td><td>${link("crear/" + e.id, "Editar", "secondary")} <button class="btn danger" data-cancel="${e.id}">Cancelar</button></td></tr>`).join("")}</tbody></table></section>`;
   app.innerHTML =
     '<div class="layout">' +
     sidebar(orgNav) +
@@ -524,27 +705,49 @@ function organizer(view = "organizador") {
     content +
     "</section></div>";
   if ($("#org-profile"))
-    $("#org-profile").onsubmit = (e) => {
+    $("#org-profile").onsubmit = async (e) => {
       e.preventDefault();
-      Object.assign(session, Object.fromEntries(new FormData(e.target)));
-      save();
-      notify("Perfil actualizado");
+      try {
+        await cuentaAPI({ action: "profile", ...Object.fromEntries(new FormData(e.target)) });
+        await cargarCuenta();
+        organizer("orgperfil");
+        notify("Perfil actualizado", "success");
+      } catch (error) { notify(error.message, "error"); }
     };
-  app.querySelectorAll("[data-cancel]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        if (confirm("¿Cancelar evento?")) {
-          mine.find((e) => e.id === +b.dataset.cancel).status = "cancelado";
-          save();
-          organizer();
+  app.querySelectorAll("[data-cancel]").forEach((b) => {
+    b.onclick = async () => {
+
+        const confirmado = await confirmarAccion(
+            "Cancelar evento",
+            "¿Deseas cancelar este evento?",
+            "Cancelar evento"
+        );
+
+        if (!confirmado) return;
+
+        try {
+            await gestionarEvento({
+                action: "cancel",
+                id: Number(b.dataset.cancel)
+            });
+
+            await cargarEventosGestion();
+            await cargarEventos();
+
+            organizer();
+
+            notify("Evento cancelado correctamente.", "success");
+
+        } catch (error) {
+            notify(error.message, "error");
         }
-      }),
-  );
+    };
+  });
 }
 function eventForm(id) {
   if (!guard("organizador")) return;
   const e =
-    state.events.find((x) => x.id === +id && x.owner === session.email) || {};
+    eventosGestion.find((x) => x.id === +id && x.owner === session.email) || {};
   app.innerHTML = `<h1>${e.id ? "Editar" : "Crear"} evento</h1><p class="notice">El evento se enviará a revisión administrativa.</p>
     <form id="event-form" class="panel formgrid" novalidate>
     <p id="event-error" class="form-error wide" role="alert"></p>
@@ -570,7 +773,7 @@ function eventForm(id) {
           e.image,
         )}</select></label>
         <button class="btn">Enviar a revisión</button>${link("organizador", "Volver", "secondary")}</form>`;
-  $("#event-form").onsubmit = (ev) => {
+  $("#event-form").onsubmit = async (ev) => {
     ev.preventDefault();
 
     const d = Object.fromEntries(new FormData(ev.target));
@@ -664,27 +867,24 @@ function eventForm(id) {
       return;
     }
 
-    // Guardar el evento
-    const payload = {
-      ...d,
-      price: Number(d.price),
-      owner: session.email,
-      status: "pendiente",
-    };
+    // Guardar el evento en MariaDB
+try {
+    await gestionarEvento({
+        ...d,
+        action: "save",
+        id: e.id || 0,
+        price: Number(d.price)
+    });
 
-    if (e.id) {
-      Object.assign(e, payload);
-    } else {
-      state.events.push({
-        id: Date.now(),
-        views: 0,
-        ...payload,
-      });
-    }
+    await cargarEventosGestion();
+    await cargarEventos();
 
-    save();
     go("organizador");
-    notify("Evento pendiente de aprobación");
+    notify("Evento enviado a revisión administrativa.", "success");
+
+} catch (err) {
+    mostrarError(err.message);
+}
   };
 }
 const adminNav = [
@@ -722,33 +922,33 @@ function admin(view = "admin") {
   if (!guard("admin")) return;
   let content = "";
   if (view === "admin")
-    content = `<h1>Panel administrativo</h1><p class="notice">Solicitudes pendientes: ${state.events.filter((e) => e.status === "pendiente").length}</p><section class="panel scroll"><h2>Moderación de eventos</h2><table><thead><tr><th>Evento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${state.events.map((e) => `<tr><td>${esc(e.title)}<p>${esc(e.desc)}</p></td><td>${esc(e.status)}</td><td>${e.status === "pendiente" ? `<button class="btn good" data-mod="${e.id}:activo">Aprobar</button> <button class="btn danger" data-mod="${e.id}:rechazado">Rechazar</button>` : e.status === "activo" ? `<button class="btn danger" data-mod="${e.id}:rechazado">Despublicar</button>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
+    content = `<h1>Panel administrativo</h1><p class="notice">Solicitudes pendientes: ${eventosGestion.filter((e) => e.status === "pendiente").length}</p><section class="panel scroll"><h2>Moderación de eventos</h2><table><thead><tr><th>Evento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${eventosGestion.map((e) => `<tr><td>${esc(e.title)}<p>${esc(e.desc)}</p></td><td>${statusBadge(e.status)}</td><td>${e.status === "pendiente" ? `<button class="btn good" data-mod="${e.id}:activo">Aprobar</button> <button class="btn danger" data-mod="${e.id}:rechazado">Rechazar</button>` : e.status === "activo" ? `<button class="btn danger" data-mod="${e.id}:rechazado">Despublicar</button>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
   else if (view === "solicitudes")
     content =
       "<h1>Solicitudes de organizadores</h1>" +
-      state.requests
+      administracion.requests
         .map(
           (r) =>
-            `<div class="panel">${esc(r.name)} · ${esc(r.status)} ${r.status === "pendiente" ? `<button class="btn" data-request="${r.id}:aprobado">Aprobar</button> <button class="btn danger" data-request="${r.id}:rechazado">Rechazar</button>` : ""}</div>`,
+            `<div class="panel">${esc(r.name)} · ${statusBadge(r.status)} ${r.status === "pendiente" ? `<button class="btn" data-request="${r.id}:aprobado">Aprobar</button> <button class="btn danger" data-request="${r.id}:rechazado">Rechazar</button>` : ""}</div>`,
         )
         .join("");
   else if (view === "usuarios")
     content =
       "<h1>Usuarios y roles</h1>" +
-      state.users
-        .filter((u) => u.id !== session.id)
+      administracion.users
+        .filter((u) => Number(u.id) !== session.id)
         .map(
           (u) =>
-            `<div class="panel">${esc(u.name)} · ${esc(u.email)} <select aria-label="Rol" data-role="${u.id}">${options(["usuario", "organizador", "admin"], u.role)}</select> <button class="btn secondary" data-suspend="${u.id}">${u.suspended ? "Activar" : "Suspender"}</button></div>`,
+            `<div class="panel">${esc(u.name)} · ${esc(u.email)} <select aria-label="Rol" data-role="${u.id}">${options(["usuario", "organizador", "admin"], u.role)}</select> <button class="btn secondary" data-suspend="${u.id}">${Number(u.suspended) ? "Activar" : "Suspender"}</button></div>`,
         )
         .join("");
   else if (view === "reportes")
-    content = `<h1>Reportes generales</h1><div class="stats"><div class="stat">Usuarios<strong>${state.users.length}</strong></div><div class="stat">Eventos<strong>${state.events.length}</strong></div><div class="stat">Activos<strong>${active().length}</strong></div></div>`;
+    content = `<h1>Reportes generales</h1><div class="stats"><div class="stat">Usuarios<strong>${administracion.reports.users ?? 0}</strong></div><div class="stat">Eventos<strong>${administracion.reports.events ?? 0}</strong></div><div class="stat">Activos<strong>${administracion.reports.active ?? 0}</strong></div></div>`;
   else if (view === "adminnoticias")
     content = `<h1>Gestionar noticias</h1><form id="news-form" class="panel"><label class="field">Título<input name="title" required></label><label class="field">Contenido<textarea name="text" required></textarea></label><button class="btn">Publicar</button></form>${state.news.map((n) => `<div class="panel">${esc(n.title)} <button class="btn danger" data-news="${n.id}">Retirar</button></div>`).join("")}`;
   else {
     const key = view === "admincategorias" ? "categories" : "places";
-    content = `<h1>${key === "categories" ? "Categorías" : "Ubicaciones"}</h1><form id="catalog-form" class="panel"><label class="field">Nombre<input name="name" required></label><button class="btn">Agregar</button></form>${state[key].map((v, i) => `<div class="panel">${esc(v)} <button class="btn secondary" data-edit="${i}">Editar</button> <button class="btn danger" data-delete="${i}">Eliminar</button></div>`).join("")}`;
+    content = `<h1>${key === "categories" ? "Categorías" : "Ubicaciones"}</h1><form id="catalog-form" class="panel"><label class="field">Nombre<input name="name" required></label><button class="btn">Agregar</button></form>${catalogos[key].map(v => `<div class="panel">${esc(v.name)} <button class="btn secondary" data-edit="${v.id}">Editar</button> <button class="btn danger" data-delete="${v.id}">Eliminar</button></div>`).join("")}`;
   }
   app.innerHTML =
     '<div class="layout">' +
@@ -760,7 +960,7 @@ function admin(view = "admin") {
     b.onclick = async () => {
       const [id, status] = b.dataset.mod.split(":");
 
-      const e = state.events.find((evento) => evento.id === Number(id));
+      const e = eventosGestion.find((evento) => evento.id === Number(id));
 
       if (!e) return;
 
@@ -785,109 +985,92 @@ function admin(view = "admin") {
 
       if (!confirmado) return;
 
-      e.status = status;
+      try {
+    await gestionarEvento({
+        action: "moderate",
+        id: Number(id),
+        status: status
+    });
 
-      state.notices.push({
-        owner: e.owner,
-        title: e.title,
-        status: despublicar ? "despublicado" : status,
-        text: e.title + ": " + status,
-        date: new Date().toISOString(),
-        read: false,
-      });
+    await cargarEventosGestion();
+    await cargarEventos();
 
-      save();
-      admin();
+    admin();
 
-      notify("Estado del evento actualizado correctamente.");
+    notify("Estado del evento actualizado correctamente.", "success");
+
+} catch (error) {
+    notify(error.message, "error");
+}
     };
   });
-  app.querySelectorAll("[data-request]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        const [id, status] = b.dataset.request.split(":");
-        const r = state.requests.find((r) => r.id === +id);
-        r.status = status;
-        const u = state.users.find((u) => u.id === +id);
-        if (u && status === "aprobado") u.role = "organizador";
-        save();
-        admin(view);
-      }),
-  );
-  app.querySelectorAll("[data-role]").forEach(
-    (b) =>
-      (b.onchange = () => {
-        state.users.find((u) => u.id === +b.dataset.role).role = b.value;
-        save();
-        notify("Rol actualizado");
-      }),
-  );
-  app.querySelectorAll("[data-suspend]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        const u = state.users.find((x) => x.id === +b.dataset.suspend);
-        u.suspended = !u.suspended;
-        save();
-        admin(view);
-      }),
-  );
-  if ($("#news-form"))
-    $("#news-form").onsubmit = (e) => {
-      e.preventDefault();
-      state.news.push({
-        id: Date.now(),
-        ...Object.fromEntries(new FormData(e.target)),
-      });
-      save();
+  async function actualizar(datos) {
+    if (actualizar.busy) return;
+    actualizar.busy = true;
+    const controls = [...app.querySelectorAll("button, select, input, textarea")].filter(x => !x.disabled);
+    controls.forEach(x => x.disabled = true);
+    app.setAttribute("aria-busy", "true");
+    try {
+      await adminAPI(datos);
+      await cargarCatalogos();
+      await cargarAdministracion();
+      await cargarEventosGestion();
+      await cargarEventos();
       admin(view);
-    };
-  app.querySelectorAll("[data-news]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.news = state.news.filter((n) => n.id !== +b.dataset.news);
-        save();
-        admin(view);
-      }),
-  );
-  const key = view === "admincategorias" ? "categories" : "places",
-    field = key === "categories" ? "category" : "place";
-  if ($("#catalog-form"))
-    $("#catalog-form").onsubmit = (e) => {
-      e.preventDefault();
-      const name = new FormData(e.target).get("name").trim();
-      if (name && !state[key].includes(name)) state[key].push(name);
-      save();
+      const mensajes = {request:"Solicitud actualizada.",role:"Rol actualizado.",suspend:"Estado de la cuenta actualizado.",catalog_add:"Registro agregado.",catalog_edit:"Registro actualizado.",catalog_delete:"Registro eliminado.",news_add:"Noticia publicada.",news_delete:"Noticia retirada."};
+      notify(mensajes[datos.action] || "Cambios guardados correctamente.", "success");
+    } catch (error) {
+      notify(error.message, "error");
       admin(view);
+    } finally {
+      actualizar.busy = false;
+      controls.forEach(x => x.disabled = false);
+      app.removeAttribute("aria-busy");
+    }
+  }
+  app.querySelectorAll("[data-request]").forEach(b => {
+    b.onclick = async () => {
+      const [id,status] = b.dataset.request.split(":");
+      await actualizar({ action:"request", id:Number(id), status });
     };
-  app.querySelectorAll("[data-edit]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        const i = +b.dataset.edit,
-          old = state[key][i],
-          name = prompt("Nuevo nombre", old)?.trim();
-        if (name && !state[key].includes(name)) {
-          state[key][i] = name;
-          state.events.forEach((e) => {
-            if (e[field] === old) e[field] = name;
-          });
-          save();
-          admin(view);
-        }
-      }),
-  );
-  app.querySelectorAll("[data-delete]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        const i = +b.dataset.delete;
-        if (state.events.some((e) => e[field] === state[key][i])) {
-          notify("No se puede eliminar: existen eventos asociados");
-          return;
-        }
-        state[key].splice(i, 1);
-        save();
-        admin(view);
-      }),
-  );
+  });
+  app.querySelectorAll("[data-role]").forEach(b => {
+    b.onchange = () => actualizar({ action:"role", id:Number(b.dataset.role), role:b.value });
+  });
+  app.querySelectorAll("[data-suspend]").forEach(b => {
+    b.onclick = () => actualizar({ action:"suspend", id:Number(b.dataset.suspend) });
+  });
+  if ($("#news-form")) $("#news-form").onsubmit = async e => {
+    e.preventDefault();
+    await actualizar({ action:"news_add", ...Object.fromEntries(new FormData(e.target)) });
+  };
+  app.querySelectorAll("[data-news]").forEach(b => {
+    b.onclick = async () => {
+      if (await confirmarAccion("Retirar noticia","¿Deseas retirar esta noticia?","Retirar")) {
+        await actualizar({ action:"news_delete", id:Number(b.dataset.news) });
+      }
+    };
+  });
+  const key = view === "admincategorias" ? "categories" : "places";
+  if ($("#catalog-form")) $("#catalog-form").onsubmit = async e => {
+    e.preventDefault();
+    await actualizar({ action:"catalog_add", key, name:new FormData(e.target).get("name") });
+  };
+  app.querySelectorAll("[data-edit]").forEach(b => {
+    b.onclick = async () => {
+      const id = Number(b.dataset.edit);
+      const item = catalogos[key].find(x => Number(x.id) === id);
+      const name = prompt("Nuevo nombre", item?.name)?.trim();
+      if (name) await actualizar({ action:"catalog_edit", key, id, name });
+    };
+  });
+  app.querySelectorAll("[data-delete]").forEach(b => {
+    b.onclick = async () => {
+      if (await confirmarAccion("Eliminar registro","¿Deseas eliminar este registro?","Eliminar")) {
+        await actualizar({ action:"catalog_delete", key, id:Number(b.dataset.delete) });
+      }
+    };
+  });
 }
 function route() {
   const [path, id] = (location.hash.slice(1) || "inicio")
@@ -962,6 +1145,9 @@ function route() {
     default:
       home();
   }
+  app.classList.remove("page-enter");
+  void app.offsetWidth;
+  app.classList.add("page-enter");
   const heading = app.querySelector("h1");
 
   document.title = heading
@@ -973,9 +1159,44 @@ $("#mobile").onclick = () => {
   const open = $("#nav").classList.toggle("open");
   $("#mobile").setAttribute("aria-expanded", String(open));
 };
-window.addEventListener("hashchange", route);
-route();
+window.addEventListener("hashchange", async () => {
+  const hash = location.hash;
+  if (session && ["#perfil", "#avisos", "#estadisticas", "#orgperfil"].includes(hash)) {
+    await cargarCuenta();
+  }
+  if (session?.role === "admin" && ["#admin","#solicitudes","#usuarios","#reportes","#admincategorias","#ubicaciones","#adminnoticias"].includes(hash)) await cargarAdministracion();
+  if (location.hash === hash) route();
+});
+async function iniciarAplicacion() {
+  await cargarEventos();
+  await cargarCatalogos();
 
+  try {
+    const respuesta = await fetch("api/auth.php", {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!respuesta.ok) {
+      throw new Error("Error al consultar la sesión");
+    }
+
+    const datos = await respuesta.json();
+
+    session = datos.user;
+
+    if (session) {
+      session.id = Number(session.id);
+    }
+  } catch (error) {
+    console.error(error);
+    session = null;
+  }
+  await cargarEventosGestion();
+  await cargarCuenta();
+  await cargarAdministracion();
+  route();
+}
+iniciarAplicacion();
 // Permite saltar directamente al contenido principal
 const skipLink = document.querySelector(".skip-link");
 
